@@ -1,18 +1,26 @@
 # Voice Memos Studio Renderer
 
-A macOS command-line tool that renders Apple's **Studio Voice** processing from compatible Voice Memos spatial recordings.
+An independent reverse-engineering project that reconstructs the macOS Voice Memos **Studio Voice** rendering workflow. It takes a compatible spatial `.qta` recording and an explicit effect intensity, then renders the result in a stand-alone Swift process.
 
-The normal output is a compact, transcription-friendly **Ogg Opus** file:
+## What was reverse-engineered
 
-- Opus
-- Ogg container
-- mono
-- 48 kHz
-- 64 kbps VBR
+| Question | Evidence and result |
+| --- | --- |
+| What does the slider change? | Changing Studio Voice in Voice Memos changed the stored SQLite level (`ZSTUDIOMIXLEVEL`), while the source SHA-256 and the tested audio-flags extended attribute stayed unchanged. The database also exposed a separate enable flag. For the tested recording, the slider therefore changed non-destructive mix state. |
+| How does the app render the effect? | Static inspection exposed names for an offline effect renderer, Studio Voice intensity and volume inputs, spatial track volumes, and ALAC export machinery. These are clues to the processing model. The exact internal route taken by each Share or export action remains unidentified. |
+| How can another process render it? | The Swift renderer asks Cinematic's `CNAssetSpatialAudioInfo` for an audio mix with `.studio` rendering style and a caller-supplied intensity from 0 to 1. AVFoundation applies the mix while decoding the default spatial track to 48 kHz stereo PCM. Apple's framework supplies the underlying DSP. |
 
-A lossless ALAC/M4A render remains available with `--lossless`.
+This reconstructs the route from stored effect state to an offline audio render. The implementation does not derive Apple's denoising or spatial-processing algorithms, their coefficients, or the mapping from slider values to internal DSP parameters. It works from the source asset directly and leaves the app, database and recording untouched.
 
-The project came out of reverse-engineering how the macOS Voice Memos app stores and renders Studio Voice. It does **not** patch Voice Memos, attach a debugger to it, or modify its database.
+## A track-selection mistake exposed by listening
+
+An earlier renderer fed every audio track in the container into the mix output. Some spatial assets carry alternate representations, and the result contained delayed duplicate speech. Container, codec and duration checks accepted that output. The corrected renderer uses only `defaultSpatialAudioTrack` and requests the framework's matching stereo reader settings. This is a content-level regression to check by listening or waveform analysis of the same recording.
+
+A documented recording of about 57 minutes produced 48 kHz stereo, 32-bit ALAC. The project also measured file size and decode integrity on a 13-file Opus batch. Neither experiment establishes sample-for-sample parity with an export from Voice Memos. A matched Apple export and an aligned signal comparison would be needed to establish that.
+
+Read the [investigation notes](docs/reverse-engineering.md) and [validation measurements](docs/validation.md).
+
+The command defaults to Ogg Opus at 48 kHz, mono, 64 kbps VBR. Use `--lossless` to retain the 48 kHz stereo ALAC post-effect render.
 
 ## Pipeline
 
@@ -48,7 +56,7 @@ Opus 64 kbps VBR / Ogg
 - `ffmpeg`, `ffprobe`, and Python 3 for both verified export modes
 - a compatible Voice Memos spatial `.qta` recording
 
-The implementation was tested on macOS 27.0. Older macOS releases are currently untested.
+The documented real-recording tests used macOS 27.0. CI compiles against a macOS 26 SDK or newer. Runtime parity across macOS versions remains unverified.
 
 ## Build
 
@@ -146,12 +154,6 @@ for a **96.68% reduction**, while every output:
 - stayed within 0.063 seconds of its source duration
 
 The compact Opus files are intended for transcription, normal playback, and long-term lecture storage. Use `--lossless` when a lossless post-effect master is specifically required.
-
-## Correct spatial-track export path
-
-The renderer follows `CNAssetSpatialAudioInfo`'s export contract: it reads only `defaultSpatialAudioTrack` and uses `assetReaderOutputSettings(for: .stereo)` when constructing `AVAssetReaderAudioMixOutput`.
-
-An earlier revision passed every audio track in the asset to the mix output. Spatial Voice Memo containers can carry multiple audio representations, which caused duplicate speech with a fixed delay in affected exports. Those older exports should not be treated as validated masters.
 
 ## Finding Voice Memos recordings
 
